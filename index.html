@@ -69,7 +69,7 @@
     main {
       flex: 1;
       display: grid;
-      grid-template-columns: 320px 1fr 300px;
+      grid-template-columns: 330px 1fr 300px;
       min-height: calc(100vh - 52px);
     }
 
@@ -113,6 +113,7 @@
     }
 
     input[type="text"],
+    input[type="number"],
     input[type="file"],
     textarea,
     select {
@@ -130,7 +131,7 @@
     input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
     input[type="color"] {
       width: 44px;
-      height: 28px;
+      height: 30px;
       padding: 0;
       border: 1px solid var(--border);
       border-radius: 4px;
@@ -140,6 +141,7 @@
 
     .row { display: flex; gap: 8px; align-items: center; }
     .row > * { flex: 1; }
+    .row > input[type="color"] { flex: 0 0 44px; }
 
     button {
       background: var(--bg);
@@ -168,7 +170,6 @@
       color: var(--accent);
     }
 
-    /* 중앙 캔버스 스테이지 */
     .stage {
       display: flex;
       flex-direction: column;
@@ -214,6 +215,8 @@
       color: var(--muted);
       display: flex;
       gap: 14px;
+      flex-wrap: wrap;
+      justify-content: center;
     }
 
     .status {
@@ -229,7 +232,6 @@
     .status.error { border-color: rgba(248, 113, 113, 0.6); color: var(--danger); }
     .status.warn { border-color: rgba(251, 191, 36, 0.5); color: var(--warn); }
 
-    /* 템플릿 리스트 */
     .template-list {
       display: flex;
       flex-direction: column;
@@ -272,7 +274,6 @@
   </header>
 
   <main>
-    <!-- 좌측: 이미지·비율·문구 편집 도구 -->
     <aside class="left">
       <div id="statusBox" class="status">PNG 또는 JPEG 이미지를 불러오거나 바로 문구를 입력해 보세요.</div>
 
@@ -303,7 +304,8 @@
           <span>글자 크기</span>
           <span id="fontSizeVal">72px</span>
         </label>
-        <input id="fontSizeInput" type="range" min="24" max="160" value="72" />
+        <input id="fontSizeInput" type="range" min="24" max="320" value="72" />
+        <input id="fontSizeNumInput" type="number" min="24" max="320" value="72" title="글자 크기 직접 입력" />
 
         <label for="posXInput">
           <span>가로 위치 (X)</span>
@@ -318,16 +320,23 @@
         <input id="posYInput" type="range" min="5" max="95" value="50" />
 
         <div class="row">
-          <label for="textColorInput" style="flex:1;">글자 색</label>
+          <label for="textColorInput" style="flex:1;">기본 글자 색</label>
           <input id="textColorInput" type="color" value="#ffffff" />
           <label for="strokeToggle" style="flex:1; justify-content:flex-end;">
             <input id="strokeToggle" type="checkbox" checked style="width:auto;" /> 테두리
           </label>
         </div>
+
+        <label for="charColorsInput">글자별 색 지정 (예: 0:#ff5555,2:#ffd166)</label>
+        <input id="charColorsInput" type="text" placeholder="인덱스:HEX 쉼표 구분 (0부터 시작)" />
+        <div class="row">
+          <input id="charPaletteInput" type="color" value="#38bdf8" title="선택 글자 색" />
+          <button id="applyCharColorBtn" type="button">선택 글자 색칠</button>
+          <button id="clearCharColorBtn" type="button">개별색 초기화</button>
+        </div>
       </section>
     </aside>
 
-    <!-- 중앙: 단일 Canvas 미리보기 -->
     <section class="stage">
       <div class="canvas-frame">
         <canvas id="previewCanvas" width="1080" height="1080"></canvas>
@@ -339,7 +348,6 @@
       </div>
     </section>
 
-    <!-- 우측: 템플릿 CRUD & JSON 백업/복원 -->
     <aside class="right">
       <section class="section">
         <div class="section-title">템플릿 저장 / 관리</div>
@@ -377,6 +385,7 @@
       posX: 50,
       posY: 50,
       textColor: "#ffffff",
+      charColors: {},
       bgColor: "#101828",
       useStroke: true,
       imageDataUrl: null,
@@ -394,6 +403,7 @@
       ratioGroup: document.getElementById("ratioGroup"),
       textInput: document.getElementById("textInput"),
       fontSizeInput: document.getElementById("fontSizeInput"),
+      fontSizeNumInput: document.getElementById("fontSizeNumInput"),
       fontSizeVal: document.getElementById("fontSizeVal"),
       posXInput: document.getElementById("posXInput"),
       posXVal: document.getElementById("posXVal"),
@@ -401,6 +411,10 @@
       posYVal: document.getElementById("posYVal"),
       textColorInput: document.getElementById("textColorInput"),
       strokeToggle: document.getElementById("strokeToggle"),
+      charColorsInput: document.getElementById("charColorsInput"),
+      charPaletteInput: document.getElementById("charPaletteInput"),
+      applyCharColorBtn: document.getElementById("applyCharColorBtn"),
+      clearCharColorBtn: document.getElementById("clearCharColorBtn"),
       downloadBtn: document.getElementById("downloadBtn"),
       metaResolution: document.getElementById("metaResolution"),
       metaRatio: document.getElementById("metaRatio"),
@@ -439,33 +453,67 @@
     }
 
     function saveTemplates(list) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+        return true;
+      } catch {
+        setStatus("브라우저 저장 공간(localStorage) 한도를 초과했습니다. 이미지 없이 저장하거나 개수를 줄여 주세요.", "error");
+        return false;
+      }
     }
 
     let templates = loadTemplates();
 
-    function wrapLines(context, text, maxWidth) {
-      if (!text) return [];
-      const paragraphs = text.replace(/\r\n/g, "\n").split("\n");
+    function formatCharColorMap(mapObj) {
+      if (!mapObj || typeof mapObj !== "object") return "";
+      return Object.entries(mapObj)
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([idx, hex]) => `${idx}:${hex}`)
+        .join(",");
+    }
+
+    function parseCharColorMap(raw) {
+      const out = {};
+      if (!raw || !raw.trim()) return out;
+      const parts = raw.split(",");
+      for (const part of parts) {
+        const [idxStr, hexStr] = part.split(":").map(s => (s || "").trim());
+        const idx = Number(idxStr);
+        if (!Number.isInteger(idx) || idx < 0) continue;
+        if (/^#[0-9a-fA-F]{6}$/.test(hexStr)) {
+          out[idx] = hexStr.toLowerCase();
+        }
+      }
+      return out;
+    }
+
+    function buildLinesWithIndices(context, text, maxWidth) {
+      const normalized = text.replace(/\r\n/g, "\n");
+      const paragraphs = normalized.split("\n");
       const lines = [];
+      let cursor = 0;
 
       for (const para of paragraphs) {
         if (para === "") {
-          lines.push("");
+          lines.push([]);
+          cursor += 1;
           continue;
         }
-        let current = "";
-        const chars = Array.from(para); // 이모지(서로게이트 페어) 안전 분리
+        const chars = Array.from(para);
+        let current = [];
+
         for (const ch of chars) {
-          const test = current + ch;
-          if (context.measureText(test).width > maxWidth && current !== "") {
+          const testStr = current.map(item => item.ch).join("") + ch;
+          if (context.measureText(testStr).width > maxWidth && current.length > 0) {
             lines.push(current);
-            current = ch;
+            current = [{ ch, idx: cursor }];
           } else {
-            current = test;
+            current.push({ ch, idx: cursor });
           }
+          cursor += 1;
         }
-        if (current !== "") lines.push(current);
+        if (current.length > 0) lines.push(current);
+        cursor += 1; // '\n' 자리
       }
       return lines;
     }
@@ -475,12 +523,10 @@
       el.canvas.width = dim.w;
       el.canvas.height = dim.h;
 
-      // 1) 배경 채우기 (투명 이미지일 때도 안전하게 보이도록 처리)
       ctx.clearRect(0, 0, dim.w, dim.h);
       ctx.fillStyle = state.bgColor;
       ctx.fillRect(0, 0, dim.w, dim.h);
 
-      // 2) 이미지 cover 렌더링 (미리보기·다운로드 동일한 크롭 기준)
       if (state.imageEl && state.imageEl.complete && state.imageEl.naturalWidth > 0) {
         const imgW = state.imageEl.naturalWidth;
         const imgH = state.imageEl.naturalHeight;
@@ -492,15 +538,13 @@
         ctx.drawImage(state.imageEl, offsetX, offsetY, drawW, drawH);
       }
 
-      // 3) 문구 렌더링 (빈 문구 안전 처리 + 자동 줄바꿈 + 이모지 대체 폰트)
       if (state.text.length > 0) {
-        const fontSize = Number(state.fontSize);
+        const fontSize = Math.min(320, Math.max(24, Number(state.fontSize) || 72));
         ctx.font = `900 ${fontSize}px "Noto Sans KR", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
-        ctx.textAlign = "center";
         ctx.textBaseline = "middle";
 
         const maxWidth = dim.w * 0.88;
-        const lines = wrapLines(ctx, state.text, maxWidth);
+        const lines = buildLinesWithIndices(ctx, state.text, maxWidth);
         const lineHeight = fontSize * 1.28;
         const totalHeight = lines.length * lineHeight;
 
@@ -508,28 +552,49 @@
         const centerY = (state.posY / 100) * dim.h;
         const startY = centerY - totalHeight / 2 + lineHeight / 2;
 
-        lines.forEach((line, idx) => {
-          const y = startY + idx * lineHeight;
-          if (state.useStroke) {
-            ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.14));
-            ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
-            ctx.lineJoin = "round";
-            ctx.strokeText(line, centerX, y);
-          }
-          ctx.fillStyle = state.textColor;
-          ctx.fillText(line, centerX, y);
+        lines.forEach((lineChars, lIdx) => {
+          const y = startY + lIdx * lineHeight;
+          if (lineChars.length === 0) return;
+
+          const widths = lineChars.map(item => ctx.measureText(item.ch).width);
+          const totalW = widths.reduce((a, b) => a + b, 0);
+          let cursorX = centerX - totalW / 2;
+
+          lineChars.forEach((item, cIdx) => {
+            const w = widths[cIdx];
+            const color = state.charColors[item.idx] || state.textColor;
+
+            if (state.useStroke) {
+              ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.14));
+              ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
+              ctx.lineJoin = "round";
+              ctx.strokeText(item.ch, cursorX + w / 2, y);
+            }
+            ctx.fillStyle = color;
+            ctx.fillText(item.ch, cursorX + w / 2, y);
+            cursorX += w;
+          });
         });
       }
 
-      // 하단 메타 정보 업데이트
       el.metaResolution.textContent = `출력 해상도: ${dim.w} × ${dim.h}`;
       el.metaRatio.textContent = `비율: ${state.ratio}`;
       el.metaImage.textContent = state.imageName ? `이미지: ${state.imageName}` : "이미지: 없음 (배경색 사용)";
     }
 
+    function setFontSize(val) {
+      const clamped = Math.min(320, Math.max(24, Number(val) || 72));
+      state.fontSize = clamped;
+      el.fontSizeInput.value = clamped;
+      el.fontSizeNumInput.value = clamped;
+      el.fontSizeVal.textContent = `${clamped}px`;
+      renderCanvas();
+    }
+
     function syncInputsFromState() {
       el.textInput.value = state.text;
       el.fontSizeInput.value = state.fontSize;
+      el.fontSizeNumInput.value = state.fontSize;
       el.fontSizeVal.textContent = `${state.fontSize}px`;
       el.posXInput.value = state.posX;
       el.posXVal.textContent = `${state.posX}%`;
@@ -538,6 +603,7 @@
       el.textColorInput.value = state.textColor;
       el.bgColorInput.value = state.bgColor;
       el.strokeToggle.checked = state.useStroke;
+      el.charColorsInput.value = formatCharColorMap(state.charColors);
 
       el.ratioGroup.querySelectorAll("button").forEach(btn => {
         btn.classList.toggle("active", btn.dataset.ratio === state.ratio);
@@ -559,7 +625,6 @@
       img.src = dataUrl;
     }
 
-    // 파일 업로드 검증 (PNG / JPEG 외 거부 + 기존 작업 유지)
     el.imageInput.addEventListener("change", (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
@@ -609,11 +674,8 @@
       renderCanvas();
     });
 
-    el.fontSizeInput.addEventListener("input", (e) => {
-      state.fontSize = Number(e.target.value);
-      el.fontSizeVal.textContent = `${state.fontSize}px`;
-      renderCanvas();
-    });
+    el.fontSizeInput.addEventListener("input", (e) => setFontSize(e.target.value));
+    el.fontSizeNumInput.addEventListener("change", (e) => setFontSize(e.target.value));
 
     el.posXInput.addEventListener("input", (e) => {
       state.posX = Number(e.target.value);
@@ -637,7 +699,37 @@
       renderCanvas();
     });
 
-    // 다운로드 (글꼴 로딩 완료 대기 후 동일한 캔버스로 출력)
+    el.charColorsInput.addEventListener("input", (e) => {
+      state.charColors = parseCharColorMap(e.target.value);
+      renderCanvas();
+    });
+
+    el.applyCharColorBtn.addEventListener("click", () => {
+      const start = el.textInput.selectionStart;
+      const end = el.textInput.selectionEnd;
+      if (typeof start !== "number" || typeof end !== "number" || start === end) {
+        setStatus("문구 입력창에서 색을 바꿀 글자를 먼저 드래그 선택해 주세요.", "warn");
+        return;
+      }
+      const hex = el.charPaletteInput.value.toLowerCase();
+      const prefixChars = Array.from(state.text.slice(0, start)).length;
+      const selectedChars = Array.from(state.text.slice(start, end)).length;
+
+      for (let i = 0; i < selectedChars; i += 1) {
+        state.charColors[prefixChars + i] = hex;
+      }
+      el.charColorsInput.value = formatCharColorMap(state.charColors);
+      renderCanvas();
+      setStatus(`선택한 ${selectedChars}글자에 ${hex} 색상을 적용했습니다.`, "ok");
+    });
+
+    el.clearCharColorBtn.addEventListener("click", () => {
+      state.charColors = {};
+      el.charColorsInput.value = "";
+      renderCanvas();
+      setStatus("개별 글자 색상을 초기화했습니다.", "warn");
+    });
+
     el.downloadBtn.addEventListener("click", async () => {
       if (document.fonts && document.fonts.ready) {
         await document.fonts.ready;
@@ -650,7 +742,6 @@
       setStatus(`다운로드 완료 (${state.ratio} 비율 PNG 파일)`, "ok");
     });
 
-    // 템플릿 CRUD
     function renderTemplateList() {
       el.templateList.innerHTML = "";
       if (templates.length === 0) {
@@ -682,10 +773,11 @@
           state.selectedTemplateId = tpl.id;
           state.ratio = tpl.ratio;
           state.text = tpl.text;
-          state.fontSize = tpl.fontSize;
+          state.fontSize = Math.min(320, Math.max(24, Number(tpl.fontSize) || 72));
           state.posX = tpl.posX;
           state.posY = tpl.posY;
           state.textColor = tpl.textColor;
+          state.charColors = tpl.charColors && typeof tpl.charColors === "object" ? { ...tpl.charColors } : {};
           state.bgColor = tpl.bgColor || "#101828";
           state.useStroke = Boolean(tpl.useStroke);
           el.tplNameInput.value = tpl.name;
@@ -707,9 +799,10 @@
         delBtn.textContent = "삭제";
         delBtn.className = "danger";
         delBtn.addEventListener("click", () => {
-          templates = templates.filter(t => t.id !== tpl.id);
+          const next = templates.filter(t => t.id !== tpl.id);
+          if (!saveTemplates(next)) return;
+          templates = next;
           if (state.selectedTemplateId === tpl.id) state.selectedTemplateId = null;
-          saveTemplates(templates);
           renderTemplateList();
           setStatus(`템플릿 "${tpl.name}"을(를) 삭제했습니다.`, "warn");
         });
@@ -730,6 +823,7 @@
         posX: state.posX,
         posY: state.posY,
         textColor: state.textColor,
+        charColors: { ...state.charColors },
         bgColor: state.bgColor,
         useStroke: state.useStroke,
         imageDataUrl: state.imageDataUrl,
@@ -745,9 +839,10 @@
         return;
       }
       const newTpl = snapshotCurrentTemplate(makeId(), name);
-      templates.unshift(newTpl);
+      const next = [newTpl, ...templates];
+      if (!saveTemplates(next)) return;
+      templates = next;
       state.selectedTemplateId = newTpl.id;
-      saveTemplates(templates);
       renderTemplateList();
       setStatus(`새 템플릿 "${name}"을(를) 저장했습니다.`, "ok");
     });
@@ -767,13 +862,14 @@
         setStatus("선택한 템플릿을 찾을 수 없습니다.", "error");
         return;
       }
-      templates[idx] = snapshotCurrentTemplate(state.selectedTemplateId, name);
-      saveTemplates(templates);
+      const next = templates.slice();
+      next[idx] = snapshotCurrentTemplate(state.selectedTemplateId, name);
+      if (!saveTemplates(next)) return;
+      templates = next;
       renderTemplateList();
       setStatus(`템플릿 "${name}"을(를) 수정했습니다.`, "ok");
     });
 
-    // JSON 내보내기
     el.exportJsonBtn.addEventListener("click", () => {
       const blob = new Blob([JSON.stringify(templates, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
@@ -785,7 +881,6 @@
       setStatus(`템플릿 ${templates.length}개를 JSON으로 내보냈습니다.`, "ok");
     });
 
-    // JSON 가져오기 검증 (구문 오류 / 필수 필드 누락 시 기존 목록 보존)
     function isValidTemplate(obj) {
       if (!obj || typeof obj !== "object") return false;
       const requiredStrings = ["id", "name", "ratio", "text", "textColor"];
@@ -793,7 +888,14 @@
         if (typeof obj[key] !== "string") return false;
       }
       if (!RATIOS[obj.ratio]) return false;
-      if (typeof obj.fontSize !== "number" || typeof obj.posX !== "number" || typeof obj.posY !== "number") {
+      if (
+        typeof obj.fontSize !== "number" || !Number.isFinite(obj.fontSize) ||
+        typeof obj.posX !== "number" || !Number.isFinite(obj.posX) ||
+        typeof obj.posY !== "number" || !Number.isFinite(obj.posY)
+      ) {
+        return false;
+      }
+      if (obj.charColors !== undefined && (typeof obj.charColors !== "object" || obj.charColors === null || Array.isArray(obj.charColors))) {
         return false;
       }
       return true;
@@ -816,13 +918,16 @@
 
         if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every(isValidTemplate)) {
           e.target.value = "";
-          setStatus("필수 항목(id, name, ratio, text, fontSize, posX, posY, textColor)이 누락되었거나 형식이 올바르지 않아 거부했습니다. 기존 템플릿은 유지됩니다.", "error");
+          setStatus("필수 항목이 누락되었거나 형식이 올바르지 않아 거부했습니다. 기존 템플릿은 유지됩니다.", "error");
           return;
         }
 
+        if (!saveTemplates(parsed)) {
+          e.target.value = "";
+          return;
+        }
         templates = parsed;
         state.selectedTemplateId = null;
-        saveTemplates(templates);
         renderTemplateList();
         e.target.value = "";
         setStatus(`정상 JSON 복원 완료: 템플릿 ${templates.length}개를 불러왔습니다.`, "ok");
@@ -834,7 +939,6 @@
       reader.readAsText(file, "utf-8");
     });
 
-    // 초기 실행
     syncInputsFromState();
     renderTemplateList();
     renderCanvas();
