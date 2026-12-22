@@ -284,6 +284,16 @@
           <button id="clearImageBtn" type="button">이미지 비우기</button>
           <input id="bgColorInput" type="color" value="#101828" title="배경색 (투명 이미지/빈 배경용)" />
         </div>
+        <label for="imgPosXInput">
+          <span>이미지 가로 초점</span>
+          <span id="imgPosXVal">50%</span>
+        </label>
+        <input id="imgPosXInput" type="range" min="0" max="100" value="50" />
+        <label for="imgPosYInput">
+          <span>이미지 세로 초점</span>
+          <span id="imgPosYVal">50%</span>
+        </label>
+        <input id="imgPosYInput" type="range" min="0" max="100" value="50" />
       </section>
 
       <section class="section">
@@ -353,6 +363,7 @@
         <span id="metaResolution">출력 해상도: 1080 × 1080</span>
         <span id="metaRatio">비율: 1:1</span>
         <span id="metaImage">이미지: 없음 (배경색 사용)</span>
+        <span id="metaFit">문구 스케일: 100%</span>
       </div>
     </section>
 
@@ -392,6 +403,8 @@
       fontSize: 72,
       posX: 50,
       posY: 50,
+      imgPosX: 50,
+      imgPosY: 50,
       textColor: "#ffffff",
       charColors: {},
       charSizes: {},
@@ -409,6 +422,10 @@
       imageInput: document.getElementById("imageInput"),
       clearImageBtn: document.getElementById("clearImageBtn"),
       bgColorInput: document.getElementById("bgColorInput"),
+      imgPosXInput: document.getElementById("imgPosXInput"),
+      imgPosXVal: document.getElementById("imgPosXVal"),
+      imgPosYInput: document.getElementById("imgPosYInput"),
+      imgPosYVal: document.getElementById("imgPosYVal"),
       ratioGroup: document.getElementById("ratioGroup"),
       textInput: document.getElementById("textInput"),
       fontSizeInput: document.getElementById("fontSizeInput"),
@@ -432,6 +449,7 @@
       metaResolution: document.getElementById("metaResolution"),
       metaRatio: document.getElementById("metaRatio"),
       metaImage: document.getElementById("metaImage"),
+      metaFit: document.getElementById("metaFit"),
       tplNameInput: document.getElementById("tplNameInput"),
       createTplBtn: document.getElementById("createTplBtn"),
       updateTplBtn: document.getElementById("updateTplBtn"),
@@ -578,10 +596,12 @@
         const scale = Math.max(dim.w / imgW, dim.h / imgH);
         const drawW = imgW * scale;
         const drawH = imgH * scale;
-        const offsetX = (dim.w - drawW) / 2;
-        const offsetY = (dim.h - drawH) / 2;
+        const offsetX = (dim.w - drawW) * (state.imgPosX / 100);
+        const offsetY = (dim.h - drawH) * (state.imgPosY / 100);
         ctx.drawImage(state.imageEl, offsetX, offsetY, drawW, drawH);
       }
+
+      let fitScale = 1;
 
       if (state.text.length > 0) {
         const baseFontSize = clampFontSize(state.fontSize);
@@ -590,32 +610,50 @@
         const maxWidth = dim.w * 0.88;
         const lines = buildLinesWithIndices(ctx, state.text, maxWidth, baseFontSize);
         const lineHeights = lines.map(lineChars => {
-          if (lineChars.length === 0) return baseFontSize * 1.28;
+          if (lineChars.length === 0) return baseFontSize * 1.42;
           const maxSize = Math.max(...lineChars.map(item => item.size));
-          return maxSize * 1.28;
+          return maxSize * 1.42;
         });
-        const totalHeight = lineHeights.reduce((a, b) => a + b, 0);
+        const rawTotalHeight = lineHeights.reduce((a, b) => a + b, 0);
+        const maxAllowedHeight = dim.h * 0.86;
 
+        if (rawTotalHeight > maxAllowedHeight && rawTotalHeight > 0) {
+          fitScale = maxAllowedHeight / rawTotalHeight;
+        }
+
+        const totalHeight = rawTotalHeight * fitScale;
+        const marginY = dim.h * 0.07;
         const centerX = (state.posX / 100) * dim.w;
-        const centerY = (state.posY / 100) * dim.h;
-        let currentTopY = centerY - totalHeight / 2;
+        const idealCenterY = (state.posY / 100) * dim.h;
+        const clampedCenterY = Math.min(
+          dim.h - marginY - totalHeight / 2,
+          Math.max(marginY + totalHeight / 2, idealCenterY)
+        );
+        let currentTopY = clampedCenterY - totalHeight / 2;
 
         lines.forEach((lineChars, lIdx) => {
-          const lineH = lineHeights[lIdx];
+          const lineH = lineHeights[lIdx] * fitScale;
           const y = currentTopY + lineH / 2;
           currentTopY += lineH;
 
           if (lineChars.length === 0) return;
 
-          const totalW = lineChars.reduce((a, b) => a + b.width, 0);
+          const scaledChars = lineChars.map(item => {
+            const size = Math.max(14, item.size * fitScale);
+            ctx.font = `900 ${size}px "Noto Sans KR", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+            const width = ctx.measureText(item.ch).width;
+            return { ...item, size, width };
+          });
+
+          const totalW = scaledChars.reduce((a, b) => a + b.width, 0);
           let cursorX = centerX - totalW / 2;
 
-          lineChars.forEach(item => {
+          scaledChars.forEach(item => {
             const color = state.charColors[item.idx] || state.textColor;
             ctx.font = `900 ${item.size}px "Noto Sans KR", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
 
             if (state.useStroke) {
-              ctx.lineWidth = Math.max(4, Math.round(item.size * 0.14));
+              ctx.lineWidth = Math.max(3, Math.round(item.size * 0.14));
               ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
               ctx.lineJoin = "round";
               ctx.strokeText(item.ch, cursorX + item.width / 2, y);
@@ -630,6 +668,7 @@
       el.metaResolution.textContent = `출력 해상도: ${dim.w} × ${dim.h}`;
       el.metaRatio.textContent = `비율: ${state.ratio}`;
       el.metaImage.textContent = state.imageName ? `이미지: ${state.imageName}` : "이미지: 없음 (배경색 사용)";
+      el.metaFit.textContent = `문구 스케일: ${Math.round(fitScale * 100)}%`;
     }
 
     function setFontSize(val) {
@@ -650,6 +689,10 @@
       el.posXVal.textContent = `${state.posX}%`;
       el.posYInput.value = state.posY;
       el.posYVal.textContent = `${state.posY}%`;
+      el.imgPosXInput.value = state.imgPosX;
+      el.imgPosXVal.textContent = `${state.imgPosX}%`;
+      el.imgPosYInput.value = state.imgPosY;
+      el.imgPosYVal.textContent = `${state.imgPosY}%`;
       el.textColorInput.value = state.textColor;
       el.bgColorInput.value = state.bgColor;
       el.strokeToggle.checked = state.useStroke;
@@ -718,6 +761,18 @@
 
     el.bgColorInput.addEventListener("input", (e) => {
       state.bgColor = e.target.value;
+      renderCanvas();
+    });
+
+    el.imgPosXInput.addEventListener("input", (e) => {
+      state.imgPosX = Number(e.target.value);
+      el.imgPosXVal.textContent = `${state.imgPosX}%`;
+      renderCanvas();
+    });
+
+    el.imgPosYInput.addEventListener("input", (e) => {
+      state.imgPosY = Number(e.target.value);
+      el.imgPosYVal.textContent = `${state.imgPosY}%`;
       renderCanvas();
     });
 
@@ -860,6 +915,8 @@
           state.fontSize = clampFontSize(tpl.fontSize);
           state.posX = tpl.posX;
           state.posY = tpl.posY;
+          state.imgPosX = typeof tpl.imgPosX === "number" ? tpl.imgPosX : 50;
+          state.imgPosY = typeof tpl.imgPosY === "number" ? tpl.imgPosY : 50;
           state.textColor = tpl.textColor;
           state.charColors = tpl.charColors && typeof tpl.charColors === "object" ? { ...tpl.charColors } : {};
           state.charSizes = tpl.charSizes && typeof tpl.charSizes === "object" ? { ...tpl.charSizes } : {};
@@ -907,6 +964,8 @@
         fontSize: state.fontSize,
         posX: state.posX,
         posY: state.posY,
+        imgPosX: state.imgPosX,
+        imgPosY: state.imgPosY,
         textColor: state.textColor,
         charColors: { ...state.charColors },
         charSizes: { ...state.charSizes },
