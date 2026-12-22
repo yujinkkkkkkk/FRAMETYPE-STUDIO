@@ -69,7 +69,7 @@
     main {
       flex: 1;
       display: grid;
-      grid-template-columns: 330px 1fr 300px;
+      grid-template-columns: 340px 1fr 300px;
       min-height: calc(100vh - 52px);
     }
 
@@ -301,11 +301,11 @@
         <textarea id="textInput" placeholder="여기에 문구를 입력하세요">오늘의 한 줄 기록</textarea>
 
         <label for="fontSizeInput">
-          <span>글자 크기</span>
+          <span>기본 글자 크기</span>
           <span id="fontSizeVal">72px</span>
         </label>
         <input id="fontSizeInput" type="range" min="24" max="320" value="72" />
-        <input id="fontSizeNumInput" type="number" min="24" max="320" value="72" title="글자 크기 직접 입력" />
+        <input id="fontSizeNumInput" type="number" min="24" max="320" value="72" title="기본 글자 크기 직접 입력" />
 
         <label for="posXInput">
           <span>가로 위치 (X)</span>
@@ -333,6 +333,14 @@
           <input id="charPaletteInput" type="color" value="#38bdf8" title="선택 글자 색" />
           <button id="applyCharColorBtn" type="button">선택 글자 색칠</button>
           <button id="clearCharColorBtn" type="button">개별색 초기화</button>
+        </div>
+
+        <label for="charSizesInput">글자별 크기 지정 (예: 0:140,2:48)</label>
+        <input id="charSizesInput" type="text" placeholder="인덱스:px 쉼표 구분 (24~320)" />
+        <div class="row">
+          <input id="charSizeInput" type="number" min="24" max="320" value="120" title="선택 글자 크기(px)" />
+          <button id="applyCharSizeBtn" type="button">선택 글자 크기</button>
+          <button id="clearCharSizeBtn" type="button">개별크기 초기화</button>
         </div>
       </section>
     </aside>
@@ -386,6 +394,7 @@
       posY: 50,
       textColor: "#ffffff",
       charColors: {},
+      charSizes: {},
       bgColor: "#101828",
       useStroke: true,
       imageDataUrl: null,
@@ -415,6 +424,10 @@
       charPaletteInput: document.getElementById("charPaletteInput"),
       applyCharColorBtn: document.getElementById("applyCharColorBtn"),
       clearCharColorBtn: document.getElementById("clearCharColorBtn"),
+      charSizesInput: document.getElementById("charSizesInput"),
+      charSizeInput: document.getElementById("charSizeInput"),
+      applyCharSizeBtn: document.getElementById("applyCharSizeBtn"),
+      clearCharSizeBtn: document.getElementById("clearCharSizeBtn"),
       downloadBtn: document.getElementById("downloadBtn"),
       metaResolution: document.getElementById("metaResolution"),
       metaRatio: document.getElementById("metaRatio"),
@@ -475,8 +488,7 @@
     function parseCharColorMap(raw) {
       const out = {};
       if (!raw || !raw.trim()) return out;
-      const parts = raw.split(",");
-      for (const part of parts) {
+      for (const part of raw.split(",")) {
         const [idxStr, hexStr] = part.split(":").map(s => (s || "").trim());
         const idx = Number(idxStr);
         if (!Number.isInteger(idx) || idx < 0) continue;
@@ -487,7 +499,34 @@
       return out;
     }
 
-    function buildLinesWithIndices(context, text, maxWidth) {
+    function formatCharSizeMap(mapObj) {
+      if (!mapObj || typeof mapObj !== "object") return "";
+      return Object.entries(mapObj)
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+        .map(([idx, px]) => `${idx}:${px}`)
+        .join(",");
+    }
+
+    function parseCharSizeMap(raw) {
+      const out = {};
+      if (!raw || !raw.trim()) return out;
+      for (const part of raw.split(",")) {
+        const [idxStr, pxStr] = part.split(":").map(s => (s || "").trim());
+        const idx = Number(idxStr);
+        const px = Number(pxStr);
+        if (!Number.isInteger(idx) || idx < 0) continue;
+        if (Number.isFinite(px) && px >= 24 && px <= 320) {
+          out[idx] = Math.round(px);
+        }
+      }
+      return out;
+    }
+
+    function clampFontSize(val) {
+      return Math.min(320, Math.max(24, Number(val) || 72));
+    }
+
+    function buildLinesWithIndices(context, text, maxWidth, baseFontSize) {
       const normalized = text.replace(/\r\n/g, "\n");
       const paragraphs = normalized.split("\n");
       const lines = [];
@@ -501,19 +540,25 @@
         }
         const chars = Array.from(para);
         let current = [];
+        let currentWidth = 0;
 
         for (const ch of chars) {
-          const testStr = current.map(item => item.ch).join("") + ch;
-          if (context.measureText(testStr).width > maxWidth && current.length > 0) {
+          const charSize = clampFontSize(state.charSizes[cursor] ?? baseFontSize);
+          context.font = `900 ${charSize}px "Noto Sans KR", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+          const w = context.measureText(ch).width;
+
+          if (currentWidth + w > maxWidth && current.length > 0) {
             lines.push(current);
-            current = [{ ch, idx: cursor }];
+            current = [{ ch, idx: cursor, size: charSize, width: w }];
+            currentWidth = w;
           } else {
-            current.push({ ch, idx: cursor });
+            current.push({ ch, idx: cursor, size: charSize, width: w });
+            currentWidth += w;
           }
           cursor += 1;
         }
         if (current.length > 0) lines.push(current);
-        cursor += 1; // '\n' 자리
+        cursor += 1;
       }
       return lines;
     }
@@ -539,40 +584,45 @@
       }
 
       if (state.text.length > 0) {
-        const fontSize = Math.min(320, Math.max(24, Number(state.fontSize) || 72));
-        ctx.font = `900 ${fontSize}px "Noto Sans KR", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+        const baseFontSize = clampFontSize(state.fontSize);
         ctx.textBaseline = "middle";
 
         const maxWidth = dim.w * 0.88;
-        const lines = buildLinesWithIndices(ctx, state.text, maxWidth);
-        const lineHeight = fontSize * 1.28;
-        const totalHeight = lines.length * lineHeight;
+        const lines = buildLinesWithIndices(ctx, state.text, maxWidth, baseFontSize);
+        const lineHeights = lines.map(lineChars => {
+          if (lineChars.length === 0) return baseFontSize * 1.28;
+          const maxSize = Math.max(...lineChars.map(item => item.size));
+          return maxSize * 1.28;
+        });
+        const totalHeight = lineHeights.reduce((a, b) => a + b, 0);
 
         const centerX = (state.posX / 100) * dim.w;
         const centerY = (state.posY / 100) * dim.h;
-        const startY = centerY - totalHeight / 2 + lineHeight / 2;
+        let currentTopY = centerY - totalHeight / 2;
 
         lines.forEach((lineChars, lIdx) => {
-          const y = startY + lIdx * lineHeight;
+          const lineH = lineHeights[lIdx];
+          const y = currentTopY + lineH / 2;
+          currentTopY += lineH;
+
           if (lineChars.length === 0) return;
 
-          const widths = lineChars.map(item => ctx.measureText(item.ch).width);
-          const totalW = widths.reduce((a, b) => a + b, 0);
+          const totalW = lineChars.reduce((a, b) => a + b.width, 0);
           let cursorX = centerX - totalW / 2;
 
-          lineChars.forEach((item, cIdx) => {
-            const w = widths[cIdx];
+          lineChars.forEach(item => {
             const color = state.charColors[item.idx] || state.textColor;
+            ctx.font = `900 ${item.size}px "Noto Sans KR", "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
 
             if (state.useStroke) {
-              ctx.lineWidth = Math.max(4, Math.round(fontSize * 0.14));
+              ctx.lineWidth = Math.max(4, Math.round(item.size * 0.14));
               ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
               ctx.lineJoin = "round";
-              ctx.strokeText(item.ch, cursorX + w / 2, y);
+              ctx.strokeText(item.ch, cursorX + item.width / 2, y);
             }
             ctx.fillStyle = color;
-            ctx.fillText(item.ch, cursorX + w / 2, y);
-            cursorX += w;
+            ctx.fillText(item.ch, cursorX + item.width / 2, y);
+            cursorX += item.width;
           });
         });
       }
@@ -583,7 +633,7 @@
     }
 
     function setFontSize(val) {
-      const clamped = Math.min(320, Math.max(24, Number(val) || 72));
+      const clamped = clampFontSize(val);
       state.fontSize = clamped;
       el.fontSizeInput.value = clamped;
       el.fontSizeNumInput.value = clamped;
@@ -604,10 +654,20 @@
       el.bgColorInput.value = state.bgColor;
       el.strokeToggle.checked = state.useStroke;
       el.charColorsInput.value = formatCharColorMap(state.charColors);
+      el.charSizesInput.value = formatCharSizeMap(state.charSizes);
 
       el.ratioGroup.querySelectorAll("button").forEach(btn => {
         btn.classList.toggle("active", btn.dataset.ratio === state.ratio);
       });
+    }
+
+    function getSelectionCharRange() {
+      const start = el.textInput.selectionStart;
+      const end = el.textInput.selectionEnd;
+      if (typeof start !== "number" || typeof end !== "number" || start === end) return null;
+      const prefixChars = Array.from(state.text.slice(0, start)).length;
+      const selectedChars = Array.from(state.text.slice(start, end)).length;
+      return { prefixChars, selectedChars };
     }
 
     function loadImageFromDataUrl(dataUrl, name) {
@@ -705,22 +765,18 @@
     });
 
     el.applyCharColorBtn.addEventListener("click", () => {
-      const start = el.textInput.selectionStart;
-      const end = el.textInput.selectionEnd;
-      if (typeof start !== "number" || typeof end !== "number" || start === end) {
+      const range = getSelectionCharRange();
+      if (!range) {
         setStatus("문구 입력창에서 색을 바꿀 글자를 먼저 드래그 선택해 주세요.", "warn");
         return;
       }
       const hex = el.charPaletteInput.value.toLowerCase();
-      const prefixChars = Array.from(state.text.slice(0, start)).length;
-      const selectedChars = Array.from(state.text.slice(start, end)).length;
-
-      for (let i = 0; i < selectedChars; i += 1) {
-        state.charColors[prefixChars + i] = hex;
+      for (let i = 0; i < range.selectedChars; i += 1) {
+        state.charColors[range.prefixChars + i] = hex;
       }
       el.charColorsInput.value = formatCharColorMap(state.charColors);
       renderCanvas();
-      setStatus(`선택한 ${selectedChars}글자에 ${hex} 색상을 적용했습니다.`, "ok");
+      setStatus(`선택한 ${range.selectedChars}글자에 ${hex} 색상을 적용했습니다.`, "ok");
     });
 
     el.clearCharColorBtn.addEventListener("click", () => {
@@ -728,6 +784,34 @@
       el.charColorsInput.value = "";
       renderCanvas();
       setStatus("개별 글자 색상을 초기화했습니다.", "warn");
+    });
+
+    el.charSizesInput.addEventListener("input", (e) => {
+      state.charSizes = parseCharSizeMap(e.target.value);
+      renderCanvas();
+    });
+
+    el.applyCharSizeBtn.addEventListener("click", () => {
+      const range = getSelectionCharRange();
+      if (!range) {
+        setStatus("문구 입력창에서 크기를 바꿀 글자를 먼저 드래그 선택해 주세요.", "warn");
+        return;
+      }
+      const px = clampFontSize(el.charSizeInput.value);
+      el.charSizeInput.value = px;
+      for (let i = 0; i < range.selectedChars; i += 1) {
+        state.charSizes[range.prefixChars + i] = px;
+      }
+      el.charSizesInput.value = formatCharSizeMap(state.charSizes);
+      renderCanvas();
+      setStatus(`선택한 ${range.selectedChars}글자에 ${px}px 크기를 적용했습니다.`, "ok");
+    });
+
+    el.clearCharSizeBtn.addEventListener("click", () => {
+      state.charSizes = {};
+      el.charSizesInput.value = "";
+      renderCanvas();
+      setStatus("개별 글자 크기를 초기화했습니다.", "warn");
     });
 
     el.downloadBtn.addEventListener("click", async () => {
@@ -773,11 +857,12 @@
           state.selectedTemplateId = tpl.id;
           state.ratio = tpl.ratio;
           state.text = tpl.text;
-          state.fontSize = Math.min(320, Math.max(24, Number(tpl.fontSize) || 72));
+          state.fontSize = clampFontSize(tpl.fontSize);
           state.posX = tpl.posX;
           state.posY = tpl.posY;
           state.textColor = tpl.textColor;
           state.charColors = tpl.charColors && typeof tpl.charColors === "object" ? { ...tpl.charColors } : {};
+          state.charSizes = tpl.charSizes && typeof tpl.charSizes === "object" ? { ...tpl.charSizes } : {};
           state.bgColor = tpl.bgColor || "#101828";
           state.useStroke = Boolean(tpl.useStroke);
           el.tplNameInput.value = tpl.name;
@@ -824,6 +909,7 @@
         posY: state.posY,
         textColor: state.textColor,
         charColors: { ...state.charColors },
+        charSizes: { ...state.charSizes },
         bgColor: state.bgColor,
         useStroke: state.useStroke,
         imageDataUrl: state.imageDataUrl,
@@ -896,6 +982,9 @@
         return false;
       }
       if (obj.charColors !== undefined && (typeof obj.charColors !== "object" || obj.charColors === null || Array.isArray(obj.charColors))) {
+        return false;
+      }
+      if (obj.charSizes !== undefined && (typeof obj.charSizes !== "object" || obj.charSizes === null || Array.isArray(obj.charSizes))) {
         return false;
       }
       return true;
